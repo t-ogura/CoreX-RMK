@@ -71,17 +71,22 @@ fn clear_profile_key_defers_the_target_to_the_ble_task() {
     let mut keyboard = create_test_keyboard();
     crate::state::update_status(|status| status.selected = 0);
     BLE_PROFILE_CHANNEL.clear();
-    // A profile switch is still queued when the clear key is tapped.
+    let clear_key = crate::NUM_BLE_PROFILES as u8 + 2;
+    // A tap leaves the bond alone.
+    for pressed in [true, false] {
+        block_on(keyboard.process_user(clear_key, KeyboardEvent::key(0, 0, pressed)));
+        block_on(keyboard.fire_user_hold());
+    }
+    assert!(BLE_PROFILE_CHANNEL.try_receive().is_err());
+    // A profile switch is still queued when the clear key has been held long enough.
     BLE_PROFILE_CHANNEL.try_send(BleProfileAction::Switch(1)).unwrap();
-    let (_, actions) = block_on(embassy_futures::join::join(
-        keyboard.process_user(crate::NUM_BLE_PROFILES as u8 + 2, KeyboardEvent::key(0, 0, false)),
-        async {
-            let switched = BLE_PROFILE_CHANNEL.receive().await;
-            // The BLE task applies the queued switch before the clear action lands.
-            crate::state::update_status(|status| status.selected = 1);
-            (switched, BLE_PROFILE_CHANNEL.receive().await)
-        },
-    ));
+    keyboard.user_hold = super::user_action::UserHold::Pending(Instant::now(), clear_key);
+    let (_, actions) = block_on(embassy_futures::join::join(keyboard.fire_user_hold(), async {
+        let switched = BLE_PROFILE_CHANNEL.receive().await;
+        // The BLE task applies the queued switch before the clear action lands.
+        crate::state::update_status(|status| status.selected = 1);
+        (switched, BLE_PROFILE_CHANNEL.receive().await)
+    }));
     assert!(matches!(
         actions,
         (BleProfileAction::Switch(1), BleProfileAction::ClearBond(None))

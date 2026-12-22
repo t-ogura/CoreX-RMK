@@ -15,7 +15,7 @@ use super::GattSplitMessage;
 use crate::ble_stack::adv::Adv;
 use crate::ble_stack::scan::{SPLIT_CENTRAL_SCAN_WINDOW, connect, scan_config, start_scan};
 use crate::ble_stack::{CentralCmds, update_ble_phy, update_conn_params, wait_for_stack_started};
-use crate::event::{EventSubscriber, SleepStateEvent, SubscribableEvent};
+use crate::event::{ClearPeerEvent, EventSubscriber, SleepStateEvent, SubscribableEvent};
 use crate::sleep::report_activity;
 use crate::split::driver::{PeripheralManager, SplitDriverError, SplitReader, SplitWriter};
 use crate::split::{PeripheralMatrixConfig, SPLIT_MESSAGE_MAX_SIZE, SplitMessage};
@@ -64,11 +64,24 @@ pub(crate) async fn scan_and_connect_peripherals<'a, C: Controller + CentralCmds
 
     let mut central = stack.central();
     wait_for_stack_started().await;
+    // The user asked for new peripherals; a slot in use follows when its session ends.
+    let mut clear_requests = ClearPeerEvent::subscriber();
+    let mut forget = [false; crate::NUM_SPLIT_PERIPHERALS];
     loop {
         // Mark ended sessions `Disconnected`.
         while let Ok(id) = ended.try_receive() {
             if let SlotState::Connected(addr) = peripheral_slots[id] {
                 peripheral_slots[id] = SlotState::Disconnected(addr);
+            }
+        }
+        while clear_requests.try_next_message_pure().is_some() {
+            forget = [true; crate::NUM_SPLIT_PERIPHERALS];
+        }
+        for (id, slot) in peripheral_slots.iter_mut().enumerate() {
+            if forget[id] && !matches!(slot, SlotState::Connected(_)) {
+                forget[id] = false;
+                *slot = SlotState::NoAddr;
+                store_unchecked(StorageItem::PeerAddress(PeerAddress::new(id as u8, false, [0; 6]))).await;
             }
         }
 
@@ -111,15 +124,10 @@ pub(crate) async fn scan_and_connect_peripherals<'a, C: Controller + CentralCmds
                     false
                 }
                 Err(_) => {
-                    // None answered.
-                    if crate::state::current_sleep_state() {
-                        warn!("Connect timeout while asleep, keeping {} address(es)", pending.len());
-                    } else {
-                        warn!("Connect timeout, clearing {} address(es)", pending.len());
-                        for &(id, _) in &pending {
-                            peripheral_slots[id] = SlotState::NoAddr;
-                        }
-                    }
+                    // None answered. Keep the addresses: forgetting them would adopt the half
+                    // of any other keyboard nearby that is looking for its own central.
+                    // Only an explicit clear (`ClearPeerEvent`) opens a slot again.
+                    warn!("Connect timeout, keeping {} address(es)", pending.len());
                     false
                 }
             };

@@ -56,8 +56,7 @@ impl Keyboard<'_> {
                 } else if id == NUM_BLE_PROFILES as u8 + 1 {
                     profile_action = Some(BleProfileAction::Previous);
                 } else if id == NUM_BLE_PROFILES as u8 + 2 {
-                    // Clear bond on the profile selected when the BLE task applies it
-                    profile_action = Some(BleProfileAction::ClearBond(None));
+                    // Clearing a bond takes the full hold, see `fire_user_hold`.
                 } else if id == NUM_BLE_PROFILES as u8 + 3 {
                     // Toggle preferred transport (USB <-> BLE);
                     // only meaningful when both transports exist in this build.
@@ -98,6 +97,10 @@ impl Keyboard<'_> {
         if id < NUM_BLE_PROFILES as u8 {
             info!("Profile key held: re-pairing profile {}", id);
             disconnect = Some(id);
+        }
+        if id == NUM_BLE_PROFILES as u8 + 2 {
+            info!("Clear bond key held");
+            BLE_PROFILE_CHANNEL.send(BleProfileAction::ClearBond(None)).await;
         }
         #[cfg(feature = "split")]
         if id == NUM_BLE_PROFILES as u8 + 4 {
