@@ -29,6 +29,7 @@ dongle = []
 split = []
 display = []
 passkey_entry = []
+beacon = []
 # DFU firmware update support
 _dfu = []
 dfu_split = []

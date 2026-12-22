@@ -1,9 +1,13 @@
 //! The abstracted driver layer of the split keyboard.
 //!
+use core::cell::RefCell;
+
 use embassy_futures::select::{Either, select};
+use embassy_sync::blocking_mutex::Mutex;
 use futures::FutureExt;
 
 use super::{PeripheralMatrixConfig, SplitMessage};
+use crate::RawMutex;
 #[cfg(feature = "dfu_split")]
 use crate::event::DfuCmdEvent;
 use crate::event::{KeyboardEvent, KeyboardEventSource, SubscribableEvent, publish_event, publish_event_async};
@@ -27,6 +31,34 @@ pub(crate) trait SplitReader {
 /// Split message writer to other split devices
 pub(crate) trait SplitWriter {
     async fn write(&mut self, message: &SplitMessage) -> Result<usize, SplitDriverError>;
+}
+
+/// Switches each peripheral has reported down, by position in the central's keymap.
+static HELD_KEYS: Mutex<RawMutex, RefCell<[HeldKeys; crate::NUM_SPLIT_PERIPHERALS]>> = Mutex::new(RefCell::new(
+    [const { heapless::Vec::new() }; crate::NUM_SPLIT_PERIPHERALS],
+));
+
+/// More switches than ten fingers and a palm hold down at once.
+type HeldKeys = heapless::Vec<(u8, u8), 16>;
+
+fn track_held_key(id: usize, row: u8, col: u8, pressed: bool) {
+    HELD_KEYS.lock(|held| {
+        if let Some(held) = held.borrow_mut().get_mut(id) {
+            held.retain(|key| *key != (row, col));
+            if pressed && held.push((row, col)).is_err() {
+                warn!("Too many keys held on peripheral {}", id);
+            }
+        }
+    });
+}
+
+/// Release what a peripheral still held when its link ended. Its key-up can no longer
+/// arrive, and a modifier, layer or mouse button would stay latched until pressed again.
+pub(crate) async fn release_held_keys(id: usize) {
+    let held = HELD_KEYS.lock(|held| held.borrow_mut().get_mut(id).map(core::mem::take).unwrap_or_default());
+    for (row, col) in held {
+        publish_event_async(KeyboardEvent::key(row, col, false)).await;
+    }
 }
 
 /// PeripheralManager runs on the central and manages communication with one split peripheral.
@@ -185,12 +217,10 @@ impl<T: SplitReader + SplitWriter> PeripheralManager<T> {
                         error!("Invalid peripheral row/col: {} {}", key_pos.row, key_pos.col);
                         return;
                     }
-                    publish_event_async(KeyboardEvent::key(
-                        key_pos.row + self.matrix_config.row_offset,
-                        key_pos.col + self.matrix_config.col_offset,
-                        e.pressed,
-                    ))
-                    .await;
+                    let row = key_pos.row + self.matrix_config.row_offset;
+                    let col = key_pos.col + self.matrix_config.col_offset;
+                    track_held_key(self.id, row, col, e.pressed);
+                    publish_event_async(KeyboardEvent::key(row, col, e.pressed)).await;
                 }
                 _ => publish_event_async(e).await,
             },
@@ -237,6 +267,27 @@ mod tests {
         let event = subscriber.try_next_message_pure().unwrap();
         assert_eq!(event.id, 0);
         assert_eq!(event.state.0, status);
+    }
+
+    #[test]
+    fn losing_a_peripheral_releases_only_the_keys_it_held() {
+        use crate::event::{KeyboardEvent, KeyboardEventSource};
+
+        let mut keys = KeyboardEvent::subscriber();
+        super::track_held_key(0, 4, 1, true);
+        super::track_held_key(0, 5, 2, true);
+        super::track_held_key(0, 5, 2, true);
+        super::track_held_key(0, 4, 1, false);
+
+        crate::test_support::test_block_on(super::release_held_keys(0));
+        let event = keys.try_next_message_pure().unwrap();
+        assert!(!event.pressed);
+        assert!(matches!(event.source, KeyboardEventSource::Key(pos) if (pos.row, pos.col) == (5, 2)));
+        assert!(keys.try_next_message_pure().is_none());
+
+        // Nothing is left for the next disconnect.
+        crate::test_support::test_block_on(super::release_held_keys(0));
+        assert!(keys.try_next_message_pure().is_none());
     }
 
     // Battery reporting must remain available on serial and other non-BLE split links.

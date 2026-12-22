@@ -1,7 +1,8 @@
-use byteorder::{BigEndian, ByteOrder, LittleEndian};
+use byteorder::{BigEndian, ByteOrder};
 use embassy_time::Instant;
 use embedded_io_async::{Read, Write};
-use rmk_types::protocol::vial::{VIA_FIRMWARE_VERSION, VIA_PROTOCOL_VERSION, ViaCommand, ViaKeyboardInfo};
+use rmk_types::action::{Action, KeyAction, KeyboardAction};
+use rmk_types::protocol::vial::{VIA_FIRMWARE_VERSION, VIA_PROTOCOL_VERSION, ViaCommand, ViaKeyboardInfo, VialCommand};
 use vial::process_vial;
 
 use crate::config::via_keycode::{from_via_keycode, to_via_keycode};
@@ -33,6 +34,39 @@ pub struct VialService<'a> {
     custom_handler: Option<VialCustomHandler>,
 }
 
+/// Whether a host may store this keycode. Bootloader, reboot and storage-erase keys
+/// need the physical unlock, as in Vial's own firmware.
+fn keycode_allowed(keycode: u16, unlocked: bool) -> bool {
+    unlocked
+        || !matches!(
+            from_via_keycode(keycode),
+            KeyAction::Single(Action::KeyboardControl(
+                KeyboardAction::Bootloader | KeyboardAction::Reboot | KeyboardAction::ClearEeprom
+            ))
+        )
+}
+
+/// Commands that can wipe settings, leave the firmware or store macros.
+fn needs_unlock(request: &[u8; 32]) -> bool {
+    match request[0].into() {
+        ViaCommand::DynamicKeymapMacroSetBuffer
+        | ViaCommand::DynamicKeymapMacroReset
+        | ViaCommand::EepromReset
+        | ViaCommand::BootloaderJump
+        | ViaCommand::DynamicKeymapReset => true,
+        ViaCommand::Vial => request[1] == VialCommand::QmkSettingsReset as u8,
+        _ => false,
+    }
+}
+
+fn reject(report: &mut ViaReport) {
+    warn!(
+        "Rejected host command {:02X} while locked or malformed",
+        report.output_data[0]
+    );
+    report.input_data[0] = 0xFF;
+}
+
 impl<'a> VialService<'a> {
     pub fn new(keymap: &'a KeyMap<'a>, config: &RmkConfig<'static>) -> Self {
         Self {
@@ -54,6 +88,14 @@ impl<'a> VialService<'a> {
         #[cfg(feature = "host_lock")] locker: &crate::host::lock::HostLock<'_>,
     ) {
         let command_id = report.output_data[0];
+        #[cfg(feature = "host_lock")]
+        let unlocked = locker.is_unlocked();
+        #[cfg(not(feature = "host_lock"))]
+        let unlocked = true;
+        if !unlocked && needs_unlock(&report.output_data) {
+            reject(report);
+            return;
+        }
 
         // Caller pre-fills `input_data` from `output_data`, so individual arms
         // only need to overwrite the bytes they actually change.
@@ -130,6 +172,10 @@ impl<'a> VialService<'a> {
                 let row = report.output_data[2];
                 let col = report.output_data[3];
                 let keycode = BigEndian::read_u16(&report.output_data[4..6]);
+                if !keycode_allowed(keycode, unlocked) {
+                    reject(report);
+                    return;
+                }
                 let action = from_via_keycode(keycode);
                 info!(
                     "Setting keycode: 0x{:02X} at ({},{}), layer {} as {:?}",
@@ -236,21 +282,33 @@ impl<'a> VialService<'a> {
             }
             ViaCommand::DynamicKeymapSetBuffer => {
                 debug!("Dynamic keymap set buffer");
-                let offset = BigEndian::read_u16(&report.output_data[1..3]);
-                // size <= 28
-                let size = report.output_data[3];
-                let mut idx = 4;
-                let (rows, cols, _) = self.ctx.keymap_dimensions();
-                for i in 0..(size as usize) {
-                    let via_keycode = LittleEndian::read_u16(&report.output_data[idx..idx + 2]);
-                    let action = from_via_keycode(via_keycode);
-                    let flat_index = offset as usize + i;
+                // Offset and size count bytes, and VIA keycodes are big endian.
+                let offset = BigEndian::read_u16(&report.output_data[1..3]) as usize;
+                let size = report.output_data[3] as usize;
+                let (rows, cols, layers) = self.ctx.keymap_dimensions();
+                if size > 28 || size % 2 != 0 || offset % 2 != 0 || offset + size > rows * cols * layers * 2 {
+                    reject(report);
+                    return;
+                }
+                // Check the whole request before writing any of it.
+                let keycodes = report.output_data;
+                let keycodes = keycodes[4..4 + size].chunks_exact(2).map(BigEndian::read_u16);
+                if keycodes.clone().any(|keycode| !keycode_allowed(keycode, unlocked)) {
+                    reject(report);
+                    return;
+                }
+                for (i, keycode) in keycodes.enumerate() {
+                    let flat_index = offset / 2 + i;
                     let (layer, in_layer) = (flat_index / (rows * cols), flat_index % (rows * cols));
                     let _ = self
                         .ctx
-                        .set_action(layer as u8, (in_layer / cols) as u8, (in_layer % cols) as u8, action)
+                        .set_action(
+                            layer as u8,
+                            (in_layer / cols) as u8,
+                            (in_layer % cols) as u8,
+                            from_via_keycode(keycode),
+                        )
                         .await;
-                    idx += 2;
                 }
             }
             ViaCommand::DynamicKeymapGetEncoder => {
@@ -312,7 +370,6 @@ impl VialService<'_> {
 #[cfg(test)]
 mod tests {
     use embassy_futures::block_on;
-    use rmk_types::action::KeyAction;
 
     use super::*;
     use crate::config::{BehaviorConfig, PositionalConfig};
@@ -326,6 +383,7 @@ mod tests {
         let keymap = block_on(KeyMap::new(&mut data, &mut behavior, &positional));
         let config = RmkConfig::default();
         let mut service = VialService::new(&keymap, &config);
+        service.vial_config.insecure = true;
         f(&mut service)
     }
 
@@ -382,6 +440,69 @@ mod tests {
             process(service, &mut report);
             assert_eq!(report.input_data, report.output_data);
         });
+    }
+
+    /// Run one request on a 2-layer 1x2 keymap, locked or not, and return the reply's
+    /// first byte with the keymap's VIA keycodes.
+    #[cfg(feature = "host_lock")]
+    fn request(insecure: bool, bytes: &[u8]) -> (u8, [u16; 4]) {
+        let mut data = KeymapData::new([[[KeyAction::No; 2]]; 2]);
+        let mut behavior = BehaviorConfig::default();
+        let positional = PositionalConfig::<1, 2>::default();
+        let keymap = block_on(KeyMap::new(&mut data, &mut behavior, &positional));
+        let mut service = VialService::new(&keymap, &RmkConfig::default());
+        service.vial_config.insecure = insecure;
+        let mut output_data = [0; 32];
+        output_data[..bytes.len()].copy_from_slice(bytes);
+        let mut report = ViaReport {
+            input_data: output_data,
+            output_data,
+        };
+        process(&mut service, &mut report);
+        let keys = core::array::from_fn(|i| to_via_keycode(service.ctx.get_action_flat(i)));
+        (report.input_data[0], keys)
+    }
+
+    #[cfg(feature = "host_lock")]
+    #[test]
+    fn a_locked_keyboard_refuses_reset_bootloader_and_macro_commands() {
+        for command in [
+            ViaCommand::EepromReset,
+            ViaCommand::BootloaderJump,
+            ViaCommand::DynamicKeymapMacroReset,
+            ViaCommand::DynamicKeymapMacroSetBuffer,
+        ] {
+            assert_eq!(request(false, &[command as u8]).0, 0xFF);
+        }
+        let reset = [ViaCommand::Vial as u8, VialCommand::QmkSettingsReset as u8];
+        assert_eq!(request(false, &reset).0, 0xFF);
+    }
+
+    #[cfg(feature = "host_lock")]
+    #[test]
+    fn only_an_unlocked_keyboard_stores_a_bootloader_key() {
+        let boot = to_via_keycode(KeyAction::Single(Action::KeyboardControl(KeyboardAction::Bootloader)));
+        let [hi, lo] = boot.to_be_bytes();
+        let set = [ViaCommand::DynamicKeymapSetKeyCode as u8, 0, 0, 1, hi, lo];
+        assert_eq!(request(false, &set), (0xFF, [0; 4]));
+        assert_eq!(request(true, &set).1, [0, boot, 0, 0]);
+        // An ordinary key needs no unlock.
+        let set = [ViaCommand::DynamicKeymapSetKeyCode as u8, 0, 0, 1, 0, 4];
+        assert_eq!(request(false, &set).1, [0, 4, 0, 0]);
+    }
+
+    #[cfg(feature = "host_lock")]
+    #[test]
+    fn keymap_buffer_writes_use_byte_offsets_and_big_endian_keycodes() {
+        let set = ViaCommand::DynamicKeymapSetBuffer as u8;
+        assert_eq!(request(false, &[set, 0, 2, 4, 0, 4, 0, 5]).1, [0, 4, 5, 0]);
+        for malformed in [
+            [set, 0, 6, 4, 0, 4, 0, 5],
+            [set, 0, 1, 2, 0, 4, 0, 0],
+            [set, 0, 0, 3, 0, 4, 0, 0],
+        ] {
+            assert_eq!(request(false, &malformed), (0xFF, [0; 4]));
+        }
     }
 
     /// A `DynamicKeymapMacroSetBuffer` (0x0F) report with `offset = 0` and the

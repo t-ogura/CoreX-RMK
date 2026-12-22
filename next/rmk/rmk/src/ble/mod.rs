@@ -45,6 +45,8 @@ use crate::state::{run_led_reader, set_ble_state, wait_for_connection_status};
 use crate::{TOTAL_BLE_PROFILES, poll_separately};
 
 mod battery_service;
+#[cfg(feature = "beacon")]
+pub mod beacon;
 pub(crate) mod ble_server;
 mod device_info;
 #[cfg(feature = "dongle")]
@@ -562,15 +564,20 @@ async fn run_ble_keyboard<
     let event_handler = NoopHandler;
 
     let mut ble_led_reader = BleLedReader;
-    join5(
+    let tasks = join5(
         ble_task(runner, &event_handler),
         connection_loop,
         // Apply pending measurements before workers answer GATT requests in the same poll.
         select(server.batteries.update_values(server.table()), select_slice(workers)),
         run_led_reader(&mut ble_led_reader, ConnectionType::Ble),
         profile_manager.run(),
-    )
-    .await;
+    );
+    // The beacon borrows the advertising set whenever the connection loop is not using it.
+    #[cfg(feature = "beacon")]
+    let beacon = beacon::run_beacon(stack, product_name);
+    #[cfg(not(feature = "beacon"))]
+    let beacon = core::future::pending::<()>();
+    join(tasks, beacon).await;
     unreachable!("BleTransport sub-tasks must run forever")
 }
 

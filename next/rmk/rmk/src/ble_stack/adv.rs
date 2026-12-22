@@ -32,7 +32,7 @@ pub(crate) enum Adv<'a> {
 
 impl Adv<'_> {
     /// Encode into `buf`, which the returned advertisement borrows.
-    fn build<'b>(&self, buf: &'b mut [u8; 31]) -> Result<Advertisement<'b>, Error> {
+    fn build<'b>(&self, buf: &'b mut [u8; 31], scan_data: &'b [u8]) -> Result<Advertisement<'b>, Error> {
         let adv_data: &[AdStructure] = match *self {
             Self::Directed(peer) => return Ok(Advertisement::ConnectableNonscannableDirected { peer }),
             Self::Host { name, .. } => &[
@@ -65,7 +65,7 @@ impl Adv<'_> {
         let len = AdStructure::encode_slice(adv_data, &mut buf[..])?;
         Ok(Advertisement::ConnectableScannableUndirected {
             adv_data: &buf[..len],
-            scan_data: &[],
+            scan_data,
         })
     }
 
@@ -122,11 +122,23 @@ pub(crate) async fn advertise<'a, 'b, C: Controller + ExtAdvCmds, const ATT: usi
 ) -> Result<GattConnection<'a, 'b, DefaultPacketPool>, BleHostError<C::Error>> {
     with_timeout(timeout, async {
         let mut buf = [0; 31];
+        #[cfg(feature = "beacon")]
+        let mut scan_buf = [0; 31];
+        #[cfg(feature = "beacon")]
+        let scan_data = match adv {
+            Adv::Host { .. } => {
+                let len = crate::ble::beacon::scan_response(&mut scan_buf);
+                &scan_buf[..len]
+            }
+            _ => &[],
+        };
+        #[cfg(not(feature = "beacon"))]
+        let scan_data = &[];
         #[cfg(feature = "ext_adv")]
         let advertiser = {
             let sets = [AdvertisementSet {
                 params: adv.params(),
-                data: adv.build(&mut buf)?,
+                data: adv.build(&mut buf, scan_data)?,
                 address,
             }];
             let mut handles = AdvertisementSet::handles(&sets);
@@ -135,7 +147,9 @@ pub(crate) async fn advertise<'a, 'b, C: Controller + ExtAdvCmds, const ATT: usi
         #[cfg(not(feature = "ext_adv"))]
         let advertiser = {
             let _ = address;
-            peripheral.advertise(&adv.params(), adv.build(&mut buf)?).await?
+            peripheral
+                .advertise(&adv.params(), adv.build(&mut buf, scan_data)?)
+                .await?
         };
         let conn = advertiser.accept().await?;
         Ok(conn.with_attribute_server(server)?)
@@ -169,7 +183,7 @@ mod tests {
             Adv::SplitPeripheral { id: 0xFF },
             Adv::DongleSeeking,
         ] {
-            assert!(adv.build(&mut [0; 31]).is_ok());
+            assert!(adv.build(&mut [0; 31], &[]).is_ok());
             assert_eq!(adv.params().primary_phy, PhyKind::Le1M);
         }
         assert!(
@@ -177,7 +191,7 @@ mod tests {
                 name: "0123456789abcdefg",
                 fast: false,
             }
-            .build(&mut [0; 31])
+            .build(&mut [0; 31], &[])
             .is_err()
         );
     }
@@ -187,7 +201,8 @@ mod tests {
         for fast in [false, true] {
             let adv = Adv::Host { name: "RMK", fast };
             let mut buf = [0; 31];
-            let Advertisement::ConnectableScannableUndirected { adv_data, scan_data } = adv.build(&mut buf).unwrap()
+            let Advertisement::ConnectableScannableUndirected { adv_data, scan_data } =
+                adv.build(&mut buf, &[]).unwrap()
             else {
                 panic!("hosts must use undirected advertising");
             };
@@ -209,7 +224,7 @@ mod tests {
     fn every_rmk_kind_round_trips_through_an_advertisement() {
         for adv in [Adv::SplitPeripheral { id: 2 }, Adv::DongleSeeking] {
             let mut buf = [0; 31];
-            adv.build(&mut buf).unwrap();
+            adv.build(&mut buf, &[]).unwrap();
             assert_eq!(Adv::decode(&buf), Some(adv));
         }
     }

@@ -140,8 +140,7 @@ fn expand_bind_interrupt_for_split_peripheral(
         chip,
         &peripheral.matrix,
         input_devices,
-        is_feature_enabled(rmk_features, "async_matrix"),
-    );
+        is_feature_enabled(rmk_features, "async_matrix"), &[]);
     let pmw33xx_config = input_devices
         .and_then(|devices| devices.pmw33xx.as_deref())
         .unwrap_or_default();
@@ -204,6 +203,11 @@ fn expand_bind_interrupt_for_split_peripheral(
             }
 
             let ble_config = communication.get_ble_config().unwrap();
+            let coded_phy = if is_feature_enabled(&get_rmk_features(), "split_coded_phy") {
+                quote! { .support_le_coded_phy() }
+            } else {
+                quote! {}
+            };
             let support_subrating = if is_feature_enabled(&get_rmk_features(), "subrating") {
                 quote! { .support_connection_subrating_peripheral() }
             } else {
@@ -267,6 +271,7 @@ fn expand_bind_interrupt_for_split_peripheral(
                         .support_phy_update_peripheral()
                         #support_subrating
                         .support_le_2m_phy()
+                        #coded_phy
                         #tx_power
                         .central_count(0)?
                         .peripheral_count(1)?

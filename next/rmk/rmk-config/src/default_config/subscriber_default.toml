@@ -96,6 +96,28 @@ events = [
     { name = "dongle_state" },
 ]
 
+# --- Beacon-gated subscribers ---
+
+[[subscriber]]
+features = ["beacon"]
+events = [
+    # ble/beacon.rs follows the BLE and sleep state; the status collector that
+    # feeds it takes one more of each, and one of the rest.
+    { name = "connection_status_change", count = 2 },
+    { name = "sleep_state", count = 2 },
+    { name = "battery_status" },
+    { name = "charging_state" },
+    { name = "keyboard" },
+    { name = "modifier" },
+    { name = "layer_change" },
+]
+
+[[subscriber]]
+features = ["beacon", "split"]
+events = [
+    { name = "peripheral_battery" },
+]
+
 # --- Split-gated internal subscribers ---
 
 [[subscriber]]

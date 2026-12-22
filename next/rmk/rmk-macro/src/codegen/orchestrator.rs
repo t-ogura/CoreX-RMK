@@ -401,11 +401,11 @@ fn expand_main(
                 ..Default::default()
             };
 
-            // Initialize the registered processors
-            #registered_processor_initializers
-
             // Initialize the storage and keymap, as `storage` and `keymap`
             #keymap_and_storage
+
+            // Initialize the registered processors, which may borrow `keymap`
+            #registered_processor_initializers
 
             // Initialize the matrix + keyboard, as `matrix` and `keyboard`
             #matrix_and_keyboard

@@ -15,6 +15,8 @@
 //! morse, and tap dance keys are therefore classified by their final result;
 //! see [`keypress_step`] for the actions that cannot be classified.
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use embassy_futures::select::{Either, select};
 use embassy_time::{Duration, Instant, Timer};
 use heapless::Vec;
@@ -27,6 +29,15 @@ use crate::config::AutoMouseLayerConfig;
 use crate::core_traits::{Processor, Runnable};
 use crate::event::{ActionEvent, Axis, AxisValType, EventSubscriber, LayerChangeEvent, PointingEvent};
 use crate::keymap::KeyMap;
+
+/// Whether motion may activate an auto mouse layer.
+static AUTO_MOUSE_LAYER_ENABLED: AtomicBool = AtomicBool::new(true);
+
+/// Allow or stop auto mouse layer activation at runtime. A layer that is already
+/// held still ends on its own timeout or on a key press.
+pub fn set_auto_mouse_layer_enabled(enabled: bool) {
+    AUTO_MOUSE_LAYER_ENABLED.store(enabled, Ordering::Release);
+}
 
 /// [`Runnable`] for the auto mouse layer task.
 ///
@@ -72,6 +83,9 @@ impl<'a, 'k> AutoMouseLayerRunner<'a, 'k> {
     }
 
     async fn on_pointing_event(&mut self, event: PointingEvent) {
+        if !AUTO_MOUSE_LAYER_ENABLED.load(Ordering::Acquire) {
+            return;
+        }
         let num_layer = self.keymap.num_layer();
         let Some((idx, target_layer)) = self.keymap.with_auto_mouse_layers(|configs| {
             let idx = match_entry(configs, num_layer, event.device_id)?;

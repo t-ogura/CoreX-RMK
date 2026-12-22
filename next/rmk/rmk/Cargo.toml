@@ -292,6 +292,13 @@ _ble = ["dep:trouble-host", "dep:bt-hci", "dep:embassy-crypto", "dep:embassy-cry
 ## Requires controller support; nRF SDC needs its `central` and `peripheral` features.
 ext_adv = ["_ble", "trouble-host?/per-connection-address", "rmk-macro/ext_adv", "rmk-types/_ext_adv"]
 
+## Broadcast application bytes (a status beacon) beside the keyboard's own advertising.
+beacon = ["_ble", "rmk-types/beacon"]
+
+## Run the split link on LE Coded PHY (S2) for range. Both halves need it;
+## a half without it keeps the link on 1M.
+split_coded_phy = ["_ble"]
+
 [dependencies]
 rmk-macro = { version = "=0.8.0", path = "../rmk-macro" }
 rmk-types = { version = "=0.4.0", path = "../rmk-types" }

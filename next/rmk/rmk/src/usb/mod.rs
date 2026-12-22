@@ -3,6 +3,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use embassy_futures::join::join5;
 use embassy_futures::select::{Either, select};
 use embassy_sync::signal::Signal;
+use embassy_time::{Duration, Instant, Timer};
 #[cfg(feature = "usb_log")]
 use embassy_usb::class::cdc_acm::device::CdcAcmClass;
 use embassy_usb::class::hid::device::{HidReader, HidReaderWriter, HidWriter, RequestHandler};
@@ -82,6 +83,22 @@ impl HostSession for () {
     }
 }
 
+/// How long an input may wait for a suspended host. Later it would only surprise.
+const USB_RESUME_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Wait for a suspended USB host to resume; false on timeout or detach.
+async fn wait_for_usb_resume(timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        match current_usb_state() {
+            UsbState::Configured => return true,
+            UsbState::Suspended => Timer::after_millis(10).await,
+            UsbState::Enabled | UsbState::Disabled => return false,
+        }
+    }
+    false
+}
+
 /// Borrowed view over the USB HID IN endpoints used by the report writer task.
 ///
 /// `UsbTransport` owns the USB device, readers, writers, host interface, and
@@ -104,7 +121,13 @@ impl<'d, D: Driver<'d>> UsbKeyboardWriter<'_, 'd, D> {
                 UsbState::Suspended => {
                     // Some controllers don't report a disabled endpoint during suspend.
                     USB_REMOTE_WAKEUP.signal(());
-                    continue;
+                    // The input that wakes the host is the user's first key, so hold it
+                    // until the host is back; what follows waits in the channel.
+                    if !wait_for_usb_resume(USB_RESUME_TIMEOUT).await {
+                        warn!("USB host did not resume, dropping queued reports");
+                        USB_REPORT_CHANNEL.clear();
+                        continue;
+                    }
                 }
                 // A transport change can queue releases after the endpoints have shut down.
                 UsbState::Enabled | UsbState::Disabled => continue,
@@ -830,6 +853,32 @@ mod tests {
 
     use super::{HidProtocolMode, OutResponse, ReportId, UsbDeviceHandler, UsbRequestHandler};
     use crate::state::{current_usb_state, set_usb_state};
+
+    #[test]
+    fn input_for_a_suspended_host_waits_for_resume_but_not_forever() {
+        use embassy_futures::join::join;
+        use embassy_time::{Duration, Instant, Timer};
+
+        crate::test_support::test_block_on(async {
+            let timeout = Duration::from_secs(5);
+            set_usb_state(UsbState::Suspended);
+            let start = Instant::now();
+            assert!(!super::wait_for_usb_resume(timeout).await);
+            assert!(start.elapsed() >= timeout);
+
+            for (after, resumed) in [(UsbState::Configured, true), (UsbState::Disabled, false)] {
+                set_usb_state(UsbState::Suspended);
+                let start = Instant::now();
+                let (result, ()) = join(super::wait_for_usb_resume(timeout), async {
+                    Timer::after_millis(200).await;
+                    set_usb_state(after);
+                })
+                .await;
+                assert_eq!(result, resumed);
+                assert!(start.elapsed() < Duration::from_secs(1));
+            }
+        });
+    }
 
     /// A BIOS or KVM switch selects the boot protocol before it will use the
     /// keyboard; rejecting the switch strands a host that trusts the boot

@@ -17,6 +17,10 @@ pub(crate) async fn process_vial<'a>(
     #[cfg(feature = "host_lock")] locker: &crate::host::lock::HostLock<'_>,
     ctx: &KeyboardContext<'_>,
 ) {
+    #[cfg(feature = "host_lock")]
+    let unlocked = locker.is_unlocked();
+    #[cfg(not(feature = "host_lock"))]
+    let unlocked = true;
     // report.output_data[0] == 0xFE -> vial commands
     let vial_command = report.output_data[1].into();
     debug!("Received vial command: {:?}", vial_command);
@@ -303,6 +307,12 @@ pub(crate) async fn process_vial<'a>(
                     let morse_idx = report.output_data[3];
 
                     if (morse_idx as usize) < ctx.morses_len() {
+                        if report.output_data[4..12]
+                            .chunks_exact(2)
+                            .any(|keycode| !super::keycode_allowed(LittleEndian::read_u16(keycode), unlocked))
+                        {
+                            return super::reject(report);
+                        }
                         // Extract morse (also known as "tap dance" in vial)
                         let tap = from_via_keycode(LittleEndian::read_u16(&report.output_data[4..6]));
                         let hold = from_via_keycode(LittleEndian::read_u16(&report.output_data[6..8]));
@@ -368,9 +378,12 @@ pub(crate) async fn process_vial<'a>(
                     if overflow {
                         return;
                     }
-                    let output = from_via_keycode(LittleEndian::read_u16(
-                        &report.output_data[4 + MAX_COMBO_KEYS * 2..6 + MAX_COMBO_KEYS * 2],
-                    ));
+                    let output =
+                        LittleEndian::read_u16(&report.output_data[4 + MAX_COMBO_KEYS * 2..6 + MAX_COMBO_KEYS * 2]);
+                    if !super::keycode_allowed(output, unlocked) {
+                        return super::reject(report);
+                    }
+                    let output = from_via_keycode(output);
                     let config = ComboConfig {
                         actions,
                         output,
@@ -418,6 +431,9 @@ pub(crate) async fn process_vial<'a>(
                 index, clockwise, layer
             );
             let keycode = BigEndian::read_u16(&report.output_data[5..7]);
+            if !super::keycode_allowed(keycode, unlocked) {
+                return super::reject(report);
+            }
             let action = from_via_keycode(keycode);
             info!("Setting encoder action (clockwise: {}): {:?}", clockwise, action);
             let _ = ctx.set_encoder_direction(layer, index, clockwise == 1, action).await;

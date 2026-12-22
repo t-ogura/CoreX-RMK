@@ -234,6 +234,7 @@ pub(crate) async fn run_peripheral_sessions<
                 if let Err(e) = run_central_manager_task(id, stack, &conn, matrix_configs[id]).await {
                     error!("BLE central error: {:?}", e);
                 }
+                crate::split::driver::release_held_keys(id).await;
                 set_peripheral_connected(id, false);
                 // Dropping the last handle files a disconnect request that the stack
                 // runner serves on its own; the pause lets that finish and lets the
@@ -426,6 +427,9 @@ async fn run_central_manager_task<
     let client = GattClient::<C, P, 10>::new(stack, conn).await?;
 
     // Split link uses 2M PHY always.
+    #[cfg(feature = "split_coded_phy")]
+    update_ble_phy(stack, conn, PhyKind::LeCodedS2).await;
+    #[cfg(not(feature = "split_coded_phy"))]
     update_ble_phy(stack, conn, PhyKind::Le2M).await;
 
     info!("Updating connection parameters for peripheral");

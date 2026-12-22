@@ -71,6 +71,26 @@ pub(crate) fn expand_bind_interrupt(
     }
 }
 
+/// Pins named by `async_gpio_pins!(P0_04, ...)` in the keyboard module: used as async
+/// inputs by registered processors, so they join the generated GPIO interrupt binding.
+fn find_async_gpio_pins(item_mod: &ItemMod) -> Vec<String> {
+    let Some((_, items)) = &item_mod.content else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Macro(item) if item.mac.path.is_ident("async_gpio_pins") => Some(&item.mac),
+            _ => None,
+        })
+        .flat_map(|mac| {
+            mac.parse_body_with(syn::punctuated::Punctuated::<syn::Ident, syn::Token![,]>::parse_terminated)
+                .expect("async_gpio_pins! takes a comma-separated list of pin names")
+        })
+        .map(|pin| pin.to_string())
+        .collect()
+}
+
 pub(crate) fn find_extern_irqs(item_mod: &ItemMod) -> Vec<TokenStream2> {
     let mut extern_irqs: Vec<TokenStream2> = Vec::new();
     if let Some((_, items)) = &item_mod.content {
@@ -168,7 +188,7 @@ pub(crate) fn bind_interrupt_default(
         }
     };
     let async_matrix = is_feature_enabled(&get_rmk_features(), "async_matrix");
-    let gpio_interrupts = expand_gpio_interrupts(chip, matrix, input_devices, async_matrix);
+    let gpio_interrupts = expand_gpio_interrupts(chip, matrix, input_devices, async_matrix, &find_async_gpio_pins(item_mod));
     let pmw33xx_config = input_devices
         .and_then(|devices| devices.pmw33xx.as_deref())
         .unwrap_or_default();
@@ -314,6 +334,11 @@ pub(crate) fn bind_interrupt_default(
                     } else {
                         quote! { .support_central() }
                     };
+                    let coded_phy = if is_feature_enabled(&get_rmk_features(), "split_coded_phy") {
+                        quote! { .support_le_coded_phy() }
+                    } else {
+                        quote! {}
+                    };
                     let support_subrating = if is_feature_enabled(&get_rmk_features(), "subrating")
                     {
                         quote! { .support_connection_subrating_central() }
@@ -331,6 +356,7 @@ pub(crate) fn bind_interrupt_default(
                         .support_phy_update_peripheral()
                         #support_subrating
                         .support_le_2m_phy()
+                        #coded_phy
                         #tx_power
                         .central_count(#num_peri)?
                         .peripheral_count(::rmk::ble::NUM_HOST_LINKS as u8)?
@@ -436,12 +462,13 @@ pub(crate) fn expand_gpio_interrupts(
     matrix: &MatrixConfig,
     devices: Option<&InputDeviceConfig>,
     async_matrix: bool,
+    extra_pins: &[String],
 ) -> TokenStream2 {
     if chip.series == ChipSeries::Esp32 {
         return TokenStream2::new();
     }
 
-    let mut pins = BTreeSet::new();
+    let mut pins: BTreeSet<&str> = extra_pins.iter().map(String::as_str).collect();
     if async_matrix {
         match matrix.matrix_type {
             MatrixType::Normal => {
