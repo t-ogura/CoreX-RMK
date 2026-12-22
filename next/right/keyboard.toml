@@ -35,7 +35,7 @@ Y U I O P No
 H J LT(3, K) L MT(Minus, RCtrl) No
 N M MT(Comma, RAlt) MT(Dot, RGui) MT(Slash, RShift) No
 Backspace LT(1, Enter) Space No No No
-User11 User26 User17 MouseBtn3
+User10 User26 User15 MouseBtn3
 No Q W E R T No
 No MT(A, LCtrl) S LT(3, D) F G No
 No MT(Z, LShift) MT(X, LGui) MT(C, LAlt) V B AudioMute
