@@ -1,0 +1,42 @@
+[package]
+name = "rmk-status-advertiser"
+version = "0.1.0"
+authors = ["t-ogura"]
+description = "Broadcast the Prospector keyboard-status advertisement from an RMK keyboard"
+repository = "https://github.com/t-ogura/rmk-status-advertiser"
+edition = "2024"
+license = "MIT"
+
+[features]
+default = []
+# The RMK-facing half: the event collector processor and the beacon
+# publisher. Off by default so `cargo test` on the host builds only the
+# protocol encoder and the scheduler, which have no dependencies.
+rmk = ["dep:rmk", "dep:embassy-time", "dep:embassy-futures"]
+# Split central: also report the peripherals' batteries. Needs `rmk/split`
+# in the firmware crate.
+split = ["rmk", "rmk/split"]
+# `nrf::hardware_id()`: the FICR device id as the keyboard_id seed. The
+# firmware crate's embassy-nrf chip feature applies (feature unification).
+nrf = ["dep:embassy-nrf"]
+
+[dependencies]
+# The `beacon` feature (and a chip feature) must be enabled by the firmware
+# crate; this crate only asks for the RMK API it uses.
+#
+# Upstream RMK at the commit the beacon patch applies to. A git source, so
+# the firmware crate can `[patch]` it onto the RMK it builds against (its own
+# fork or clone with the hook applied); cargo still needs the URL and rev to
+# exist. Two path dependencies on differently-located copies of `rmk` would be
+# two crates, and every RMK type in this crate's API would then be foreign to
+# the firmware. The firmware crate needs, in its Cargo.toml:
+#
+#     [patch."https://github.com/rmk-rs/rmk"]
+#     rmk = { path = "vendor/rmk/rmk" }
+rmk = { path = "../rmk/rmk", default-features = false, optional = true, features = ["beacon"] }
+embassy-time = { version = "0.5", optional = true }
+embassy-futures = { version = "0.1", optional = true }
+embassy-nrf = { version = "0.11", optional = true, features = ["unstable-pac"] }
+
+[lib]
+test = true
