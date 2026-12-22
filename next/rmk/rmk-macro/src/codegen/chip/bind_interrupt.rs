@@ -567,6 +567,13 @@ pub(crate) fn expand_gpio_interrupts(
         };
         interrupts.entry(interrupt).or_default().push(handler);
     }
+    // Last on the interrupt: see `rmk::driver::nrf_gpiote`.
+    if chip.chip == "nrf52840"
+        && async_matrix
+        && let Some(handlers) = interrupts.get_mut(&format_ident!("GPIOTE"))
+    {
+        handlers.push(quote! { ::rmk::driver::nrf_gpiote::LatchGuard });
+    }
     interrupts
         .into_iter()
         .map(|(interrupt, handlers)| {

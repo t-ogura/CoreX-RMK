@@ -70,7 +70,15 @@ pub struct Matrix<
     /// Re-scan needed flag
     #[cfg(feature = "async_matrix")]
     rescan_needed: bool,
+    /// The last wait ended on [`WAKE_CHECK_INTERVAL`], not on a pin
+    #[cfg(feature = "async_matrix")]
+    timed_scan: bool,
 }
+
+/// How long to rely on the input pins' interrupt alone. A wake that got lost would
+/// otherwise leave the matrix dead until a reset; one scan a second costs next to nothing.
+#[cfg(feature = "async_matrix")]
+const WAKE_CHECK_INTERVAL: embassy_time::Duration = embassy_time::Duration::from_secs(1);
 
 impl<
     In: MatrixInputPin,
@@ -243,6 +251,8 @@ where
             scan_pos: (0, 0),
             #[cfg(feature = "async_matrix")]
             rescan_needed: false,
+            #[cfg(feature = "async_matrix")]
+            timed_scan: false,
         }
     }
 }
@@ -299,6 +309,9 @@ where
                         #[cfg(feature = "async_matrix")]
                         {
                             self.rescan_needed = true;
+                            if core::mem::take(&mut self.timed_scan) {
+                                warn!("[matrix] key found by the timed scan: its interrupt was lost");
+                            }
                         }
                         // Pull it back to low before returning
                         if let Some(out_pin) = self.get_output_pins_mut().get_mut(out_idx) {
@@ -393,7 +406,14 @@ where
         }
 
         // Wait for any key press
-        self.wait_input_pins().await;
+        self.timed_scan = embassy_time::with_timeout(WAKE_CHECK_INTERVAL, self.wait_input_pins())
+            .await
+            .is_err();
+        #[cfg(feature = "nrf52840")]
+        match crate::driver::nrf_gpiote::take_left_latched() {
+            0 => (),
+            n => warn!("[matrix] {} pin interrupt(s) recovered", n),
+        }
 
         // Set all output pins back to low
         for out in self.get_output_pins_mut().iter_mut() {
