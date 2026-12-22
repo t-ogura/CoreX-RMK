@@ -1,0 +1,34 @@
+[package]
+name = "corex-next-left"
+version = "0.12.0"
+description = "Stock Cornix left peripheral on upstream RMK"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[features]
+
+[dependencies]
+rmk = { path = "../rmk/rmk", default-features = false, features = ["usb_log", "storage", "vial", "async_matrix", "nrf52840_ble", "adafruit_bl", "split", "split_coded_phy"] }
+nrf-mpsl = { git = "https://github.com/alexmoon/nrf-sdc", rev = "fc5a943384a7a4f026051bc6f76f0d353484d402", features = ["defmt", "critical-section-impl", "nrf52840"] }
+nrf-sdc = { git = "https://github.com/alexmoon/nrf-sdc", rev = "fc5a943384a7a4f026051bc6f76f0d353484d402", features = ["defmt", "peripheral", "central", "nrf52840"] }
+bt-hci = { version = "0.11", features = ["defmt"] }
+cortex-m = "0.7.7"
+cortex-m-rt = "0.7.5"
+embassy-time = { version = "0.5", features = ["tick-hz-32_768", "defmt"] }
+embassy-nrf = { version = "0.11", features = ["defmt", "nrf52840", "time-driver-rtc1", "unstable-pac", "nfc-pins-as-gpio", "time"] }
+embassy-executor = { version = "0.10", features = ["defmt", "platform-cortex-m", "executor-thread"] }
+log = { version = "0.4", features = ["release_max_level_info"] }
+defmt = "1"
+defmt-rtt = "1"
+panic-probe = { version = "1", features = ["print-defmt"] }
+static_cell = "2"
+
+[build-dependencies]
+xz2 = "0.1.7"
+json = "0.12"
+const-gen = "1.6"
+
+[[bin]]
+name = "corex-next-left"
+test = false
+bench = false

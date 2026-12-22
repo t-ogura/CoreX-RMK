@@ -1,0 +1,9 @@
+#!/bin/sh
+# RMK hashes the commit it is built from into its storage schema, and erases every
+# setting and pairing when that changes. Keep the value the installed firmware has;
+# change it only together with a change to what RMK stores.
+if [ "$*" = "log -1 --format=%H -- ." ]; then
+    echo c0de2b76b765c35ab8986f5280cb68adb7f2b5cf
+else
+    exec "${COREX_REAL_GIT:?}" "$@"
+fi

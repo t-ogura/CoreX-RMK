@@ -1,0 +1,40 @@
+[package]
+name = "corex-next-right"
+version = "0.12.0"
+description = "CoreX right rev1.1 central on upstream RMK"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[features]
+# Fixed to this board: rev1.1, encoder FPC on PORT1, PAW3222 on PORT2.
+default = ["raytac-r-a14", "minew-r-rev1_1", "encoder-fpc-port1"]
+raytac-r-a14 = []
+minew-r-rev1_1 = []
+encoder-fpc-port1 = []
+
+[dependencies]
+rmk = { path = "../rmk/rmk", default-features = false, features = ["usb_log", "storage", "vial", "host_lock", "async_matrix", "nrf52840_ble", "adafruit_bl", "split", "ext_adv", "split_coded_phy", "beacon"] }
+rmk-status-advertiser = { path = "../rmk-status-advertiser", features = ["split", "nrf"] }
+nrf-mpsl = { git = "https://github.com/alexmoon/nrf-sdc", rev = "fc5a943384a7a4f026051bc6f76f0d353484d402", features = ["defmt", "critical-section-impl", "nrf52840"] }
+nrf-sdc = { git = "https://github.com/alexmoon/nrf-sdc", rev = "fc5a943384a7a4f026051bc6f76f0d353484d402", features = ["defmt", "peripheral", "central", "nrf52840"] }
+bt-hci = { version = "0.11", features = ["defmt"] }
+cortex-m = "0.7.7"
+cortex-m-rt = "0.7.5"
+embassy-time = { version = "0.5", features = ["tick-hz-32_768", "defmt"] }
+embassy-nrf = { version = "0.11", features = ["defmt", "nrf52840", "time-driver-rtc1", "unstable-pac", "nfc-pins-as-gpio", "time"] }
+embassy-executor = { version = "0.10", features = ["defmt", "platform-cortex-m", "executor-thread"] }
+log = { version = "0.4", features = ["release_max_level_warn"] }
+defmt = "1"
+defmt-rtt = "1"
+panic-probe = { version = "1", features = ["print-defmt"] }
+static_cell = "2"
+
+[build-dependencies]
+xz2 = "0.1.7"
+json = "0.12"
+const-gen = "1.6"
+
+[[bin]]
+name = "corex-next-right"
+test = false
+bench = false
